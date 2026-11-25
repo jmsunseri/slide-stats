@@ -52,6 +52,23 @@ test("phone store persists lifts and builds the compact watch state", () => {
 	assert.equal(reloaded.getLifts()["2026-03-14"].length, 2);
 });
 
+test("phone store files a midnight-crossing lift under the day it ends", () => {
+	const storage = memoryStorage();
+	const now = new Date(2026, 2, 15, 0, 3).getTime();
+	const store = createPhoneStore({ storage, key: "test-lifts", now: () => now });
+	store.addLift(lift(new Date(2026, 2, 14, 23, 58).getTime()));
+	assert.equal(store.getLifts()["2026-03-14"], undefined);
+	assert.equal(store.getLifts()["2026-03-15"].length, 1);
+});
+
+test("phone store preserves a corrupt lift blob before starting over", () => {
+	const storage = memoryStorage();
+	storage.setItem("test-lifts", "{truncated");
+	const store = createPhoneStore({ storage, key: "test-lifts" });
+	assert.deepEqual(store.getLifts(), {});
+	assert.equal(storage.getItem("test-lifts.corrupt"), "{truncated");
+});
+
 test("phone store undo removes the last lift for the day", () => {
 	const storage = memoryStorage();
 	const now = new Date(2026, 2, 14, 9, 0).getTime();

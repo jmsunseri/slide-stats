@@ -2,9 +2,9 @@
  * Phone-authoritative lift store.
  *
  * This is the phone-side counterpart of the watch's old day store. The phone
- * owns the lifts and computes the compact state that the watch displays. It is
- * deliberately separate from the existing ss.lifts store so the redesign can be
- * tested in shadow mode before the watch gives up ownership.
+ * owns the lifts and computes the compact state that the watch displays. The
+ * map shape is the same `YYYY-MM-DD` -> lift records format that the existing
+ * `ss.lifts` key already used, so upgrades keep their history.
  */
 
 const stats = require("./stats");
@@ -30,17 +30,36 @@ function createPhoneStore(options = {}) {
 	const key = options.key || "ss.lifts";
 	const now = options.now || (() => Date.now());
 
-	let lifts = {};
-	try {
-		const raw = storage && storage.getItem(key);
-		if (raw)
-			lifts = JSON.parse(raw) || {};
-	}
-	catch (error) {
-		console.log("phone-store: load failed " + error);
+	function read() {
+		if (!storage)
+			return {};
+		let raw;
+		try {
+			raw = storage.getItem(key);
+		}
+		catch (error) {
+			console.log("phone-store: load failed " + error);
+			return {};
+		}
+		if (typeof raw !== "string" || !raw)
+			return {};
+		try {
+			return JSON.parse(raw) || {};
+		}
+		catch (error) {
+			console.log("phone-store: corrupt store; preserving a copy");
+			try {
+				if (storage.setItem)
+					storage.setItem(key + ".corrupt", raw);
+			}
+			catch (backupError) {
+				console.log("phone-store: backup failed " + backupError);
+			}
+			return {};
+		}
 	}
 
-	function save() {
+	function write(lifts) {
 		if (!storage)
 			return;
 		try {
@@ -52,7 +71,8 @@ function createPhoneStore(options = {}) {
 	}
 
 	function addLift(lift) {
-		const date = stats.dayKey(new Date(lift.startTime));
+		const lifts = read();
+		const date = stats.dayKey(new Date(lift.endTime || lift.startTime));
 		const list = lifts[date] || [];
 		let seq = 1;
 		for (const item of list)
@@ -72,51 +92,60 @@ function createPhoneStore(options = {}) {
 		if (pts)
 			record.pts = pts;
 		list.push(record);
-		list.sort((a, b) => a.seq - b.seq);
+		list.sort((a, b) => (a.seq || 0) - (b.seq || 0));
 		lifts[date] = list;
-		save();
+		write(lifts);
 		return record;
 	}
 
 	function undoLastLift(date) {
+		const lifts = read();
 		const list = lifts[date];
 		if (!list || !list.length)
 			return null;
 		const lift = list.pop();
 		if (!list.length)
 			delete lifts[date];
-		save();
+		write(lifts);
 		return lift;
 	}
 
 	function getLifts() {
-		return clone(lifts);
+		return read();
 	}
 
 	function state(settings, at) {
-		const summary = stats.summarize(lifts, settings || {}, at || new Date());
-		const today = summary.today;
-		const season = summary.season;
+		settings = settings || {};
+		const lifts = read();
+		const timestamp = at || new Date();
+		const todayKey = stats.dayKey(timestamp);
+		const today = stats.daySummary(lifts, todayKey);
+		const seasonKey = stats.seasonKey(todayKey, settings || {});
+		const season = stats.seasonSummary(lifts, settings || {}, seasonKey, timestamp);
 		return {
 			v: 1,
-			generatedAt: summary.generatedAt,
+			generatedAt: timestamp.getTime(),
 			today: {
 				date: today.date,
-				vertical: today.v,
-				runs: today.r,
+				vertical: today.vertical,
+				runs: today.runs,
 				first: today.first,
 				last: today.last,
 				longest: today.longest,
 				average: today.average,
+				older: today.older,
+				newer: today.newer,
 			},
 			season: {
 				key: season.key,
 				label: season.label,
-				days: season.daysCount,
+				days: season.days,
 				vertical: season.vertical,
 				runs: season.runs,
 				averageVertical: season.averageVertical,
 				bestDay: season.bestDay,
+				older: season.older,
+				newer: season.newer,
 			},
 			settings: {
 				units: settings.units === "imperial" ? "imperial" : "metric",

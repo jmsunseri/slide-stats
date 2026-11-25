@@ -1,5 +1,21 @@
-/* GENERATED from src/embeddedjs/lib/core.js; do not edit. */
+/* GENERATED from src/embeddedjs/lib/detector.js; do not edit. */
 /* CommonJS copy for the PKJS/phone runtime. */
+
+/**
+ * Pure ski-lift detector.
+ *
+ * No Pebble APIs live here so the state machine can be tested headlessly and
+ * reused by the phone runtime. Feed it GPS samples; it emits `start`, `end`,
+ * and `discard` events.
+ *
+ * A sample is `{ t, altitude, altitudeAccuracy? }` with `t` in ms and
+ * altitude in metres. Invalid samples are ignored.
+ *
+ * Detection runs on a median-filtered altitude so a single noisy fix cannot
+ * start or end a ride. The lift's own start and peak are taken from raw
+ * altitudes, because a filter that lags by one sample would quietly shave a few
+ * metres off every short bunny lift.
+ */
 
 const DEFAULTS = {
 	// Fast lifts: 10 m of net gain inside 30 s (0.33 m/s).
@@ -307,4 +323,4 @@ function createLiftDetector(options = {}) {
 	};
 }
 
-module.exports = { createLiftDetector, DEFAULTS };
+module.exports = { createLiftDetector, DEFAULTS, finite, scaledCoord };

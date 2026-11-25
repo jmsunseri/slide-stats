@@ -37,7 +37,10 @@
       "Settings",
       "Query",
       "Data",
-      "Purge"
+      "Purge",
+      "State",
+      "Command",
+      "Event"
     ],
     "resources": {
       "media": [
