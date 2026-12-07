@@ -8,7 +8,8 @@
   "private": false,
   "scripts": {
     "check-memory": "node tools/memory-budget.mjs --check",
-    "generate:phone-detector": "node tools/generate-pkjs-detector.mjs"
+    "generate:phone-detector": "node tools/generate-pkjs-detector.mjs",
+    "test:boot": "bash tools/boot-smoke.sh"
   },
   "dependencies": {
     "@moddable/pebbleproxy": "^0.2.2",
