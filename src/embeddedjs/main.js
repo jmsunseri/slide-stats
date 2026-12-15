@@ -703,6 +703,9 @@ function handlePhoneEvent(raw) {
 		return;
 	statusNoGps = false;
 	vibrate(event.type);
+	if (event.type === "end")
+		requestRefresh(true);
+	draw();
 }
 
 /* ------------------------------------------------------------------ */

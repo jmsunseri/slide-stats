@@ -90,20 +90,68 @@ function saveSettings(settings) {
 	saveJson(SETTINGS_KEY, settings);
 }
 
+/*
+ * Watch-bound AppMessage queue. PebbleKit JS allows one message in flight at a
+ * time, so sending Event and State back to back drops the State. Pending
+ * states collapse to the latest payload while preserving queue order.
+ */
+const MAX_QUEUED_SENDS = 16;
+const sendQueue = [];
+let sendBusy = false;
+
+function pumpSendQueue() {
+	if (sendBusy || !sendQueue.length)
+		return;
+	const item = sendQueue.shift();
+	sendBusy = true;
+	let settled = false;
+	const finish = function () {
+		if (settled)
+			return;
+		settled = true;
+		sendBusy = false;
+		pumpSendQueue();
+	};
+	const failed = function (error) {
+		console.log("slide-stats: " + item.kind + " send failed: " + JSON.stringify(error));
+		finish();
+	};
+	try {
+		if (Pebble.sendAppMessage(item.payload, finish, failed) === false)
+			finish();
+	}
+	catch (error) {
+		console.log("slide-stats: " + item.kind + " send threw: " + error);
+		finish();
+	}
+}
+
+function queueWatchMessage(kind, key, value) {
+	const text = JSON.stringify(value);
+	if (kind === "state") {
+		for (const item of sendQueue) {
+			if (item.kind === "state") {
+				item.payload[key] = text;
+				return;
+			}
+		}
+	}
+	if (sendQueue.length >= MAX_QUEUED_SENDS) {
+		console.log("slide-stats: " + kind + " send dropped, queue full");
+		return;
+	}
+	const payload = {};
+	payload[key] = text;
+	sendQueue.push({ kind, payload });
+	pumpSendQueue();
+}
+
 function sendState(state) {
-	Pebble.sendAppMessage(
-		{ State: JSON.stringify(state) },
-		function () {},
-		function (error) { console.log("slide-stats: state send failed: " + JSON.stringify(error)); }
-	);
+	queueWatchMessage("state", "State", state);
 }
 
 function sendEvent(event) {
-	Pebble.sendAppMessage(
-		{ Event: JSON.stringify(event) },
-		function () {},
-		function (error) { console.log("slide-stats: event send failed: " + JSON.stringify(error)); }
-	);
+	queueWatchMessage("event", "Event", event);
 }
 
 function ensurePhoneRuntime() {
@@ -180,11 +228,7 @@ function handleSync(raw) {
 
 	saveLifts(lifts);
 	console.log("slide-stats pkjs: " + record.kind + " " + record.date + ":" + record.seq);
-	Pebble.sendAppMessage(
-		{ Ack: JSON.stringify({ id: record.id }) },
-		function () {},
-		function (error) { console.log("slide-stats: ack failed: " + JSON.stringify(error)); }
-	);
+	queueWatchMessage("ack", "Ack", { id: record.id });
 }
 
 function handleQuery(raw) {
@@ -207,11 +251,7 @@ function handleQuery(raw) {
 		summary = stats.seasonSummary(lifts, settings, query.key, new Date());
 	else
 		return;
-	Pebble.sendAppMessage(
-		{ Data: JSON.stringify({ v: 1, kind: query.kind, key: query.key, summary }) },
-		function () {},
-		function (error) { console.log("slide-stats: data send failed: " + JSON.stringify(error)); }
-	);
+	queueWatchMessage("data", "Data", { v: 1, kind: query.kind, key: query.key, summary });
 }
 
 function handleSettings(raw) {
@@ -280,13 +320,8 @@ Pebble.addEventListener("webviewclosed", function (event) {
 	if (deleted.removed)
 		saveLifts(lifts);
 	saveSettings(settings);
-	for (const date of deleted.deletedToday) {
-		Pebble.sendAppMessage(
-			{ Purge: JSON.stringify({ date }) },
-			function () {},
-			function (error) { console.log("slide-stats: purge send failed: " + JSON.stringify(error)); }
-		);
-	}
+	for (const date of deleted.deletedToday)
+		queueWatchMessage("purge", "Purge", { date });
 	ensurePhoneRuntime().applySettings(settings);
 	purgeSnapshot = {};
 });

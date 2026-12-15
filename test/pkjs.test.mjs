@@ -11,7 +11,7 @@ const { DEFAULT_SETTINGS } = require("../src/pkjs/lib/settings.js");
  * the Moddable control channel out of the way so the test exercises the plain
  * Sync/Query messages the watch actually sends.
  */
-function loadPkjs() {
+function loadPkjs(options = {}) {
 	const storage = new Map();
 	const handlers = {};
 	const sent = [];
@@ -27,11 +27,11 @@ function loadPkjs() {
 		addEventListener: (name, callback) => {
 			handlers[name] = callback;
 		},
-		sendAppMessage: (message, success) => {
+		sendAppMessage: options.sendAppMessage || ((message, success) => {
 			sent.push(message);
 			if (success)
 				success();
-		},
+		}),
 		openURL: url => {
 			openURLs.push(url);
 		},
@@ -281,4 +281,91 @@ test("purge response removes the selected day and tells the watch", () => {
 	assert.equal(lifts[today], undefined);
 	assert.ok(sent.some(message => message.Purge));
 	assert.ok(sent.some(message => message.State));
+});
+
+function singleInFlightPebble(sent, failed) {
+	let busy = false;
+	return (message, success, failure) => {
+		if (busy) {
+			failed.push(message);
+			if (failure)
+				failure({ error: "another message is already in flight" });
+			return false;
+		}
+		busy = true;
+		sent.push(message);
+		setTimeout(() => {
+			busy = false;
+			if (success)
+				success();
+		}, 0);
+		return true;
+	};
+}
+
+test("lift end delivers Event and State when only one message can be in flight", async () => {
+	const sent = [];
+	const failed = [];
+	const { handlers } = loadPkjs({
+		sendAppMessage: singleInFlightPebble(sent, failed),
+	});
+	localStorage.setItem("ss.settings", JSON.stringify({ sampleIntervalMs: 1000 }));
+
+	let onPosition = null;
+	const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+	Object.defineProperty(globalThis, "navigator", {
+		configurable: true,
+		writable: true,
+		value: {
+			geolocation: {
+				watchPosition: callback => {
+					onPosition = callback;
+					return 1;
+				},
+				clearWatch: () => {},
+			},
+		},
+	});
+	const realNow = Date.now;
+	let clock = new Date(2026, 2, 14, 9, 0).getTime();
+	Date.now = () => clock;
+	const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
+	const feed = async altitude => {
+		onPosition({
+			coords: {
+				latitude: 47.1,
+				longitude: -121.2,
+				altitude,
+				accuracy: 10,
+			},
+		});
+		clock += 1000;
+		await tick(5);
+	};
+
+	try {
+		handlers.ready({});
+		await tick(20);
+		for (let second = 0; second <= 30; second++)
+			await feed(2000 + second);
+		for (let second = 1; second <= 6; second++)
+			await feed(2030 - second * 2);
+		await tick(50);
+	}
+	finally {
+		Date.now = realNow;
+		if (previousNavigator)
+			Object.defineProperty(globalThis, "navigator", previousNavigator);
+		else
+			delete globalThis.navigator;
+	}
+
+	const kinds = sent.map(message => Object.keys(message)[0]);
+	assert.ok(kinds.includes("Event"));
+	const states = sent
+		.filter(message => message.State)
+		.map(message => JSON.parse(message.State));
+	assert.equal(states.at(-1).today.runs, 1);
+	assert.equal(states.at(-1).today.vertical, 30);
+	assert.deepEqual(failed, []);
 });
